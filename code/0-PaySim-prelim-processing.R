@@ -1,24 +1,24 @@
+# title: "PaySim data prelim pre-processing"
+# author: "Finn Hoolahan"
+# date: "2018-04-03"
+
 # Initial processing of zipped csv into RDS format
 
 
-# import ------------------------------------------------------------------
+# assesss size of data ------------------------------------------------------------------
 
-library(R.utils)
 library(tidyverse)
-
+library(R.utils)
 
 system.time({unzip("data/PS_20174392719_1491204439457_log.csv.zip", exdir = "../data")})  # 12.94s
 
 N <- as.integer(
   R.utils::countLines("data/PS_20174392719_1491204439457_log.csv")
-  
 ) - 1L  # not including column header line
 
 print(N)  # 6,362,620
 
-# The dataset is not too large to that I cannot read it in and analyse in memory but it is large enough 
-# I do not want to spend time waiting for my code to run on getting a basic understanding of its contents 
-# so I will initially import a subset and look at that.
+# import ------------------------------------------------------------------
 
 
 pay_sim_raw <- read_csv(
@@ -40,6 +40,7 @@ pay_sim_raw <- read_csv(
 )  # ~ 2.5 mins
 
 attr(pay_sim_raw, "spec") <- NULL  # useful at first to confirm column types
+beepr::beep()  # beep to let me know when its finished executing
 
 
 # quick check of import quality -------------------------------------------
@@ -53,6 +54,31 @@ str(pay_sim_raw)  # raw data appears to have been imported as correct data types
 
 # export ------------------------------------------------------------------
 
-# RDS is a built in compressed (optional), serialised format that is much faster to read/write
+# RDS is a built in & compressed (optional), serialised format that is faster to read/write than textfiles
+
 pay_sim_raw %>%
+  rename(orig_name = nameOrig,
+         orig_old_bal = oldbalanceOrg,
+         orig_new_bal = newbalanceOrig,
+         dest_name = nameDest,
+         dest_old_bal = oldbalanceDest,
+         dest_new_bal = newbalanceDest,
+         is_fraud = isFraud,
+         is_flagged_fraud = isFlaggedFraud) %>%
   saveRDS(., "data/PaySim.RDS")
+
+set.seed(28)
+
+pay_sim_raw %>%
+  rename(orig_name = nameOrig,
+         orig_old_bal = oldbalanceOrg,
+         orig_new_bal = newbalanceOrig,
+         dest_name = nameDest,
+         dest_old_bal = oldbalanceDest,
+         dest_new_bal = newbalanceDest,
+         is_fraud = isFraud,
+         is_flagged_fraud = isFlaggedFraud) %>%
+  sample_frac(0.1) %>%
+  arrange(step) %>%
+  saveRDS(., "data/PaySim_10pct.RDS")
+

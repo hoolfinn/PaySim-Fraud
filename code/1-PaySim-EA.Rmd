@@ -1,20 +1,24 @@
 ---
 title: "PaySim Exploratory Data Analysis"
 author: "Finn Hoolahan"
-date: "`r Sys.Date()`"
+date: "2018-04-03"
 output:
   prettydoc::html_pretty:
     theme: architect
     highlight: github
-  toc_float: TRUE
+    toc: TRUE
 ---
 
-This analysis was written on the basis of the following assumptions:
+## Introduction
+
+In this exercise, I have been asked to build a predictive model for predicting fraud and a simple
+application to simulate the model running on unseen data.
+
+This exercise was completed on the basis of the following assumptions:
 
 * the intended audience of this work is a Data Scientist
-* over-explaining my steps is preferable to under-explaining them for the purposes of this exercise
+* the time available to undertake this project is limited and so the there are a number of areas that would require additional effort for a more professional solution, including documentation. I have prioritised providing an end-to-end working solution over full exploration of the dataset, model tuning and full documentation of steps taken.
 
-SPELL CHECK
 
 ```{r setup, include=FALSE, message=FALSE}
 library(tidyverse)
@@ -23,27 +27,27 @@ set.seed(28)
 
 ## How big is the data set?
 
-The dataset contributors provided a mini data dictionary so we know the number (11) and nature of the attributes.
-How many transactions (rows) does the dataset contain?
+In the _0-PaySim-prelim-processing_ script I calculated that there are 6,362,620 transactions in the PaySim dataset.
 
-I have renamed 
+The dataset is not too large to that I cannot read it in and analyse in the memory of my laptop but it is large enough
+I do not want to spend too much time waiting for my code to run whilst getting a basic understanding of its contents. 
+
+This is why I created a 10% random sample in the prelim script and I will use that sample for this EDA.
+
+The dataset contributors provided a mini data dictionary so we know that there are 11 attributes and a short description of their nature. Further details can be found in the original PaySim research paper:
+
+<https://www.researchgate.net/profile/Stefan_Axelsson4/publication/313138956_PAYSIM_A_FINANCIAL_MOBILE_MONEY_SIMULATOR_FOR_FRAUD_DETECTION/links/5890f87e92851cda2568a295/PAYSIM-A-FINANCIAL-MOBILE-MONEY-SIMULATOR-FOR-FRAUD-DETECTION.pdf>
+
+ 
 
 ```{r}
 
-pay_sim_raw <- readRDS("../data/PaySim.RDS") %>%
-  as_tibble() %>%
-  rename(orig_name = nameOrig,
-         orig_old_bal = oldbalanceOrg,
-         orig_new_bal = newbalanceOrig,
-         dest_name = nameDest,
-         dest_old_bal = oldbalanceDest,
-         dest_new_bal = newbalanceDest,
-         is_fraud = isFraud,
-         is_flagged_fraud = isFlaggedFraud)
+pay_sim_raw <- readRDS("../data/PaySim_10pct.RDS") %>%
+  as_tibble()
 
 
 print(paste0(nrow(pay_sim_raw), 
-             " transactions in the PaySim dataset with ", 
+             " transactions in the 10% sample of the PaySim dataset with ", 
              ncol(pay_sim_raw), 
              " attributes"))
 
@@ -53,20 +57,22 @@ print(paste0(nrow(pay_sim_raw),
 
 ## Attribute Data types
 
-```{r, message=FALSE}
+A quick glance at the structure of the dataset:
 
-# pay_sim_preview <- readRDS("../data/PaySim_10pct.RDS")
+```{r, message=FALSE}
 
 str(pay_sim_raw)
 
 ```
 
-The column specification is expected from the data schema provided. No trivial transformation of data types is _essential_ at this stage.
+The column specification is expected from the data dictionary provided. No trivial transformation of data types is _essential_ at this stage e.g. re-parsing of the raw data or type conversion.
 
 As per the exercise guidance, I will drop the _isFlaggedFraud_ attribute from the modelling process.
 
 
 ## Attribute Summary statistics
+
+Summary statistics of each attribute where applicable:
 
 ```{r}
 
@@ -74,19 +80,20 @@ skimr::skim(pay_sim_raw)
 
 ```
 
+> Unfortunately the mini histograms of the numeric & integer attributes have not rendered in this Rmarkdown doc (above) and I havent had a chance to solve this yet.
+
 Initial observations:
 
-* The target attribute _isFraud_ we are trying to predict is coded as an integer, as 0 or 1, and has a vary low mean i.e. fraudulent transactions are rare
+* The target attribute _isFraud_ we are trying to predict is coded as an integer, 0 or 1, and has a very low mean i.e. fraudulent transactions are rare
 * The step attribute (unit of time) indicates that the number of transactions per hour can vary significantly
 * All of the numeric attributes are long-tail distributed
-* There are no missing values of any attribute! Whilst this is a synthetic dataset this requires further investigation.
+* There are no missing values of any attribute! Whilst this is a synthetic dataset it would be prudent to investigate this further.
 
 
 ## How many fraudulent transactions are there?
 
 ```{r}
 pay_sim_raw %>%
-# pay_sim_preview %>%
   group_by(is_fraud) %>%
   summarise(n = n(),
             fraction = n()/nrow(.)) %>%
@@ -95,7 +102,7 @@ pay_sim_raw %>%
 
 ```
 
-Fradulent transactions are extremely rare and make up 0.1% of transactions.
+Fraudulent transactions are extremely rare and make up ~0.1% of transactions.
 
 This means the target variable we are trying to predict is extremely imbalanced and the modelling approach will have to aim to address this.
 
@@ -107,7 +114,6 @@ Note the differing scales by subplot.
 ```{r}
 
 trxn_types <- pay_sim_raw %>%
-# pay_sim_preview %>%
   mutate(is_fraud = factor(is_fraud, 
                            levels = c(1, 0), 
                            labels = c("Fraud", "Not_fraud"))) %>%
@@ -124,13 +130,11 @@ trxn_types %>%
   labs(x = "Transaction type",
        y = "Count of transactions",
        fill = "") 
-# +
-#   geom_text(aes(label = n_fr, x = reorder(type, -n), y = n_fr/2), data = trxn_types)
 
 ```
 
-* Only Transfers and Cash-out transactions can be classed as Fraud.
-* The number of fraudulent transfers and cash-outs are approximately the same, which given the method of the fraud outlined in the spec is to be expected.
+* Only Transfers and Cash-out transactions are classed as Fraud.
+* The number of fraudulent transfers and cash-outs are approximately the same, which given the modus operandi of the fraud outlined in the exercise spec, was to be expected.
 
 
 ### Transaction types by client type
@@ -146,11 +150,9 @@ pay_sim_raw %>%
 * Clients, type = "C", are the only originators in this dataset.
 * Merchants only exist as beneficiaries of payments.
 
-Given that Cash-in and cash-out transactions are supposed to be transactions between clients and merchants this is potentially indicative of data quality issues with the simulated orig & dest names.
+Given that Cash-in and cash-out transactions are supposed to be transactions between clients and merchants this is potentially indicative of data quality issues with the simulated originator & destination names.
 
-A full description of the transaction types is available in the original paper for the simulator:
-
-https://www.researchgate.net/profile/Stefan_Axelsson4/publication/313138956_PAYSIM_A_FINANCIAL_MOBILE_MONEY_SIMULATOR_FOR_FRAUD_DETECTION/links/5890f87e92851cda2568a295/PAYSIM-A-FINANCIAL-MOBILE-MONEY-SIMULATOR-FOR-FRAUD-DETECTION.pdf
+More description of the transaction types is available in the original paper for the simulator.
 
 
 ## How much do transaction volumes vary over time?
@@ -159,7 +161,6 @@ Note the log-scale
 
 ```{r}
 pay_sim_raw %>%
-# pay_sim_preview %>%
   mutate(is_fraud = factor(is_fraud, 
                            levels = c(1, 0), 
                            labels = c("Fraud", "Not_fraud"))) %>%
@@ -168,7 +169,7 @@ pay_sim_raw %>%
   geom_bar(stat = "identity") +
   scale_x_continuous(breaks = scales::pretty_breaks()) + 
   facet_grid(is_fraud ~ ., scales = "free_y") +
-  scale_y_log10() +
+  # scale_y_log10() +
   labs(y = "Count of transactions",
        fill = "")
 
@@ -177,7 +178,7 @@ pay_sim_raw %>%
 
 _PROBLEM:_ Non-fraudulent transactions drop to zero on certain steps e.g. 28-32, but the distribution of fraudulent transactions is not impacted. 
 
-If for example the payment system went down, you would expect it to stop both fraud and non-fraudelent trasactions.
+If for example the payment system went down, you would expect it to stop both fraud and non-fraudulent transactions.
 On the other hand it could be an explanatory factor of the fraud e.g. if the network was down but somehow fraud was still able to take place on the network. This seems a less likely scenario to me.
 
 I will exclude time steps where this occurs as it is likely to be data quality issue, either with the simulation, or perhaps the sampling of transactions from the original simulation that were subsequently uploaded to Kaggle.
@@ -185,7 +186,7 @@ I will exclude time steps where this occurs as it is likely to be data quality i
 
 ### By hour of day
 
-Whilst we are not told explicitly the time at which transactions take place, we are told that 1 step = 1 hour, and so there are 24 steps to an day. 
+Whilst we are not told explicitly the time at which transactions take place, we are told that 1 step = 1 hour, and so there are 24 steps to a day. 
 
 _Assumption:_ I have treated step 1 as 00:00 to 01:00 on day 1
 
@@ -208,9 +209,9 @@ pay_sim_raw %>%
 
 ```
 
-The distribution looks like a plausable trend and it is not essential to the modelling purposes whether starting at 00:00 was correct or not. It is only important that the period of 24 steps appears to be consistent.
+The distribution looks like a plausible trend and it is not essential to the modelling purposes whether starting at 00:00 was correct or not. It is only important that the period of 24 steps appears to be consistent.
 
-* Fradulent transactions are uniformly distributed by hour
+* Fraudulent transactions are uniformly distributed by hour
 * Whereas normal transactions follow a distribution apparently governed by business hours and daylight
 * Therefore fraudulent transactions are proportionally more likely to happen during times of low transactional volume
 * Assuming the above assumption is correct, it looks like fraud is proportionally more likely during the night.
@@ -378,6 +379,9 @@ fraud_agents %>%
 In this dataset no agents commit fraud more than once.
 
 
+## Median account balances for transfer fraud
+
+
 ```{r}
 
 transfer_fraud <- pay_sim_raw %>%
@@ -388,19 +392,19 @@ transfer_fraud <- pay_sim_raw %>%
 
 transfer_fraud %>%
   sample_frac(0.01) %>%
-  gather(., orig_old_bal, `orig_new_bal`, `dest_old_bal`, `dest_new_bal`, 
+  gather(., orig_old_bal, orig_new_bal, dest_old_bal, dest_new_bal, 
          key = "cp", value = "balance") %>%
   group_by(is_fraud, cp) %>%
   summarise(med_bal = median(balance)) %>%
   ggplot(., aes(x = is_fraud, y = med_bal)) +
-  geom_bar(stat = "identity") +
+  geom_point(stat = "identity") +
   facet_grid(. ~ cp)
 
 
 ```
 
 
-
+## Cash-out fraud median account balances
 
 
 ```{r}
@@ -418,7 +422,8 @@ cash_out_fraud %>%
   summarise(med_bal = median(balance)) %>%
   ggplot(., aes(x = is_fraud, y = med_bal)) +
   geom_bar(stat = "identity") +
-  facet_grid(. ~ cp)
+  facet_grid(. ~ cp) +
+  scale_y_log10()
 
 
 ```
