@@ -1,0 +1,250 @@
+---
+title: "PaySim Fraud Modelling"
+author: "Finn Hoolahan"
+date: "2018-04-03"
+output:
+  prettydoc::html_pretty:
+    theme: architect
+    highlight: github
+    toc: TRUE
+---
+
+
+
+```{r setup, include=FALSE, message=FALSE}
+library(tidyverse)
+set.seed(28)
+```
+
+
+## Import sample dataset
+
+```{r}
+
+pay_sim_raw <- readRDS("../data/PaySim_10pct.RDS") %>%
+  as_tibble()
+
+
+
+```
+
+## Unique identifier
+
+The dataset was not supplied with a unique identifier so I created one using the concatenation of the _step_, _orig-name_, _dest-name_ and _amount_ variables to be certain of uniqueness.
+
+(I appreciate this could be a non-unique combination in real transaction databases)
+
+
+I also have filtered out the transaction types that do not suffer fraud. This means I am only attempting to predict fraudulent transfers and cash-outs based on those transaction types.
+
+
+```{r}
+
+pay_sim_enriched <- pay_sim_raw %>%
+  filter(type %in% c("TRANSFER", "CASH_OUT")) %>%
+  mutate(trxn_id = str_c(as.character(step), orig_name, dest_name, amount, sep = ";"))
+
+print(paste0(nrow(pay_sim_enriched), 
+             " transactions in the filtered sample of the PaySim dataset with ", 
+             length(unique(pay_sim_enriched$trxn_id)), 
+             " unique transaction ids."))
+
+```
+
+# Features included in the model
+
+## is_fraud
+
+I recoded this as a factor because this is the target variable of a classification problem and so it cannot be treated as a number with its intrinsic meaning.
+
+
+```{r}
+pay_sim_enriched <- pay_sim_enriched %>%
+  mutate(is_fraud = factor(is_fraud, 
+                           levels = c(1, 0),  # this way round just to suit the default 2 category colour palette in ggplot better
+                           labels = c("Fraud", "Not_fraud")
+         )
+  )
+```
+
+
+
+## Date and time
+
+Whilst we are not told explicitly the time at which transactions take place, we are told that 1 step = 1 hour, and so there are 24 steps to a day. 
+
+_Assumption:_ I have treated step 1 as 00:00 to 01:00 on day 1
+
+
+```{r}
+
+pay_sim_enriched <- pay_sim_enriched %>%
+  mutate(hour = (step - 1) - (24 * floor((step - 1)/24)),  # extract the hour (24 hour clock)
+         day = floor((step - 1)/24)+ 1)  # extract the day number
+
+```
+
+## Frauds by hour of day
+
+The EDA showed that fraud was uniformly distributed across days and hours but non-fraudulent transactions were not.
+Therefore the ratio of frauds by day and hour varies.
+
+I decided to create a feature that reflects the historical fraud:non-fraud ration for each hour of the day.
+A similar feature by day could be of use but requires much more work to use in production because you would have to forecast the final number of transactions you expect to process on a given day. 
+
+```{r}
+lookup_hour <- pay_sim_enriched %>%
+  count(is_fraud, hour) %>%
+  complete(., is_fraud, hour) %>%
+  replace_na(., replace = list(n = 0L)) %>%
+  spread(key = is_fraud, value = n) %>%
+  mutate(n = `Not_fraud` + `Fraud`,
+         fraud_frac_hour = `Fraud` / (`Fraud` + `Not_fraud`))
+
+pay_sim_enriched <- pay_sim_enriched %>%
+  inner_join(., {
+    lookup_hour %>% select(hour, fraud_frac_hour)
+  }, by = "hour")
+
+lookup_hour %>%
+  ggplot(., aes(x = hour, y = fraud_frac_hour)) +
+  geom_bar(stat = "identity") +
+  scale_x_continuous(breaks = scales::pretty_breaks()) + 
+  labs(y = "Count of transactions",
+       fill = "")
+
+```
+
+The ratio of fraud to non-fraud is significantly higher between hours 0-6.
+
+
+## Missing account balance data
+
+```{r}
+pay_sim_enriched <- pay_sim_enriched %>%
+  mutate(orig_bal_missing = if_else(orig_new_bal == 0 & orig_old_bal == 0, T, F),
+         dest_bal_missing = if_else(dest_new_bal == 0 & dest_old_bal == 0, T, F))
+
+pay_sim_enriched %>%
+  count(type, is_fraud, orig_bal_missing, dest_bal_missing) %>%
+  knitr::kable()
+```
+
+```{r}
+pay_sim_enriched <- pay_sim_enriched %>%
+  mutate(is_orig_now_empty = if_else(orig_new_bal == 0 & orig_old_bal > 0, T, F))
+
+is_orig_now_empty <- pay_sim_enriched %>%
+  group_by(type, is_fraud, is_orig_now_empty) %>%
+  mutate(n_fnf = n()) %>%
+  ungroup %>%
+  group_by(type, is_orig_now_empty) %>%
+  mutate(n_tot = n()) %>%
+  mutate(pct = 100 * n_fnf / n_tot) %>%
+  distinct(type, is_orig_now_empty, is_fraud, pct) %>%
+  filter(is_fraud == "Fraud")
+
+is_orig_now_empty %>%
+  ggplot(., aes(x = is_orig_now_empty, y = pct)) +
+  geom_bar(stat = "identity") + 
+  facet_grid(type ~ ., scales = "free_y") +
+  labs(x = "Transaction fully empties originator account",
+       y = "Fraudulent transaction fraction") +
+  geom_text(aes(label = round(pct, 3)))
+
+```
+
+The proportion of Fraudulent Cash-out transactions that fully empty the originator's balance are about ~225x more common and for transfer transactions it is ~33x more common than the corresponding transactions that do not empty the balance totally.
+
+## Does the money add up?
+
+In these transactions you would expect:
+
+$$orig.old.bal - amount = orig.new.bal$$ and
+$$dest.old.bal + amount = dest.new.bal$$
+
+However this appears to not be the case and so I have created balance error features:
+
+$$orig.bal.err = orig.old.bal - amount - orig.new.bal$$ and
+$$dest.bal.err = dest.old.bal + amount - dest.new.bal$$
+
+
+```{r}
+pay_sim_enriched <- pay_sim_enriched %>%
+  mutate(orig_bal_err = orig_old_bal - amount - orig_new_bal,
+         dest_bal_err = dest_old_bal + amount - dest_new_bal)
+
+pay_sim_enriched %>%
+  sample_n(10000) %>%
+  ggplot(., aes(orig_bal_err, dest_bal_err, colour = is_fraud)) + 
+  geom_point(alpha = 0.5) 
+```
+
+It is more common for outliers to be found with negative error values for these two transaction types, i.e. less money in the new balance than expected. However it is possible for the destination account to receive more than expected and this appears to be quite indicative of fraud, particularly when there is no error in the originators balance. 
+
+Positive account error does not seem possible for the originator for these transaction types. 
+
+A few possible explanations:
+
+1. balances in different currencies to the base currency (captured in amount)
+2. some transactions incur fees that are not explicitly detailed
+
+If 1 is true then perhaps transferring funds to an account in a different country prior to cashing out is part of the fraudulent agents MO.
+
+
+## Save enriched dataset for model training
+
+
+```{r}
+pay_sim_enriched %>%
+  saveRDS(., "../data/PaySim_enriched.RDS")
+```
+
+
+# Features not included in the model
+
+## Cyclical nature of hour
+
+I also created sine and cosine values of the hour in anticipation of creating a feature for how close in time transactions were. This is useful because 11pm on day n-1 is close to 1am on day n and this transformation helps reflect that.
+
+
+```{r}
+
+pay_sim_enriched <- pay_sim_enriched %>%
+  mutate(hour_sin = sin(2 * pi * hour / 24),  # convert hour to locations on the circumference of circle
+         hour_cos = cos(2 * pi * hour / 24))  # /24 as 24 hour clock
+
+pay_sim_enriched %>%
+  distinct(hour_sin, hour_cos, hour) %>%
+  ggplot(., aes(hour_sin, hour_cos)) +
+  coord_fixed() +
+  geom_text(aes(label = hour, x = hour_sin, y = hour_cos), data = pay_sim_enriched)
+
+```
+
+## Different currency exchange rates?
+
+```{r}
+pay_sim_enriched <- pay_sim_enriched %>%
+  mutate(orig_xr = abs(orig_new_bal - orig_old_bal) / amount,
+         dest_xr = abs(dest_new_bal - dest_old_bal) / amount)
+```
+
+## Balance percentage change due to transaction
+
+```{r}
+pay_sim_enriched <- pay_sim_enriched %>%
+  mutate(orig_bal_pct_chng = (orig_new_bal - orig_old_bal) / orig_old_bal,
+         dest_bal_pct_chng = (dest_new_bal - dest_old_bal) / dest_old_bal)
+```
+
+
+## Further ideas had time been permitting
+
+Relating to patterns of behaviour:
+
+* time between transfer and cash out
+* does cash out amount = transfer amount
+* typical transactional activity by account, inc fraud
+* are fraud accounts connected? network analysis
+
